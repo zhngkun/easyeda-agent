@@ -36,6 +36,11 @@ NC 设置按当前页唯一位号定位后只读取目标器件；重复位号�
   `windowId` 会随连接器重连改变，通常按工程路由更稳。
 - `sch connectivity --all-pages` 逐页激活并恢复起始页。普通 `sch list --all-pages`
   可能只得到已加载页面的浅数据，不能用空 pins 证明无引脚或 NC；精确几何须逐页读取。
+- 多单元器件的各单元共享位号与 `uniqueId`，导出合并为一个带 `subParts` 和 `pins[].subPart`
+  的 component；`sch apply` 的工程级位号门禁同样按器件实例判定，身份不明或不同器件同号仍拒绝。
+  `sch designators bind/allocate/plan/verify` 也按器件实例计数：各单元一起改号并写入同一稳定绑定；
+  单元分在多页时，页级修复拒绝只改一部分。这类 component 不能经 compose（含 `--preserve-instances`）
+  或 materialize 重新放置，保留原实例。
 - `sch read` 是语义检查快照；`sch list` 加上述选项才是 compose 所需的完整实测基线。
   两者直接输出 JSON，没有 `--json` 参数。`--include-wires` 同时带活动页连接图元计数。
 - 放置需要官方器件库 UUID；实例的 `primitiveId` 是修改句柄，`uniqueId` 是 sch↔PCB
@@ -83,6 +88,7 @@ primitiveId 进去会 100% 报 `notFound`（真机实测发现，已修复：`sc
 
 先查 [standard-parts.json](standard-parts.json) 和 `easyeda blocks show <id>`。
 已知 C 号用 `easyeda lib by-lcsc --lcsc C…` 精确解析；搜索结果仍须核对型号、封装与 C 号。
+外围阻值、引脚功能等参数用 `easyeda lib datasheet --lcsc C… --grep …` 查手册并记页码，见 [选型](part-selection.md#用-lib-datasheet-读手册只读)。
 从官方器件记录的 Datasheet 地址查典型应用、引脚和外围参数，不凭外观或记忆补接线。
 新选型可用 [parts-add.py](../scripts/parts-add.py) 写回标准器件库。
 
@@ -294,6 +300,10 @@ ERROR，保留器件/引脚/线段证据。允许先向外再折线；不二次�
 不能证明外围语义归属；不得将它的零 findings 当作此项通过。
 
 `sch check` 的图纸边界规则对全部图元（器件、标识、导线）判 `out-of-sheet`（超出图纸可用区，ERROR），并把导线穿入图签区也计入 `titleblock-overlap`；与 `sch clusters`、`layout-lint` 共用同一图纸边框、可用区与图签 keep-out。
+可见文字或属性（含图签 Name/Description）进入图签区时，`sch check` 当场导出官方全页 SVG，
+按表格实际描边判 `titleblock-text-on-line`（warn，计入 `titleblockOverlaps`），finding 给出文字 bbox、
+压住的横/竖线坐标和跨越的单元格；导出失败或缺描边报 `titleblock-text-unverified`，不当作无压线。
+没有文字进入图签区的页不触发导出。
 `sch check` 同时读取现场分区矩形和自由文字的真实 bbox：旧框重合报
 `partition-overlap`；自由文字压器件/标记/其他自由文字报 `text-overlap`，
 文字跨分区边界报 `text-frame-crossing`；它们作为 `sch check` finding 返回具体对象。

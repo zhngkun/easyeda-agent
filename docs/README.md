@@ -11,6 +11,7 @@
 | 下载 EdaDesk、注册账号或反馈 Desktop 问题 | [EdaDesk 使用入口](../README.md#推荐体验edadesk-desktop) | [发行仓库与安装包](https://github.com/zhoushoujianwork/edadesk-release)、官网托管登录与个人中心 |
 | CLI 现在能否日常使用、检查是否收尾 | [CLI Status](cli-STATUS.md) | 当前可用范围、已知限制和后续跟进 |
 | 安装、连接和升级 | [quick-start.md](quick-start.md) | [dev-environment.md](dev-environment.md) |
+| 上架或更新 DSH 插件市场条目 | [dsh-market.md](dsh-market.md) | [DSH 集成](dsh-integration.md)、npm 发布前置 |
 | Codex 内置浏览器本地版本测试 | [codex-web-eda-runbook.md](codex-web-eda-runbook.md) | [原理图验收实例](reviews/2026-09-23-v1.6.0-schematic-acceptance.md) |
 | 基础 CLI 动作与真实链路测试 | [cli-live-test.md](cli-live-test.md) | [B00–B10 前置条件与步骤](cli-live-test-detail.md) |
 | 已知 CLI bug 与当前使用建议 | [cli-known-bugs.md](cli-known-bugs.md) | 影响、跟踪单、提示与暂停条件 |
@@ -25,11 +26,13 @@
 | 新增或修复工具能力 | [cli-design.md](cli-design.md)、[protocol.md](protocol.md) | [connector-contract.md](connector-contract.md)、[ecosystem-survey.md](ecosystem-survey.md) |
 | 由已有 PCB 生成可打印的上下壳 | [参数化外壳设计](pcb-enclosure-design.md) | [参数、算法与检查](pcb-enclosure-design-detail.md) |
 | 基于已有 PCB 做 3D 模型核对、修正和导出 | [PCB 3D 建模设计](pcb-3d-design.md) | [字段、动作与测试](pcb-3d-design-detail.md) |
+| 整板布线：扇出、官方自动布线与未通诊断 | [整板布线流水线](pcb-route-pipeline-design.md) | [命令与测试约定](pcb-route-pipeline-design-detail.md) |
 | 社区贡献 PCB 布局布线算法 | [PCB 求解社区设计](pcb-solver-community-design.md) | [数学模型与 PR 验收](pcb-solver-community-design-detail.md)、[概念表](concepts.md) |
 | 维护 Skill 和知识 | [skill-design.md](skill-design.md)、[编写约定](../.agents/skills/README.md) | [Agent 协作设计](agent-collaboration.md) |
 | 判断是否需要发布新版本 | [下一版本发布评估](releases/next-release.md) | 修复范围、版本建议和待补验收 |
 | 准备已获批准的版本发布 | [release-workflow.md](release-workflow.md) | [v1.8.0 发布准备](releases/release-1.8.md)、[仓库发布授权规则](../AGENTS.md) |
 | 日常测试收尾、从需求到成品 | [最小点灯板原始需求](test-case-esp32-blink.md)第一节 | [执行详细稿](test-case-esp32-blink-detail.md)、[验收标准](e2e-automation-acceptance.md)、[仓库规则](../AGENTS.md)；四层开发板为扩展回归 |
+| 新用户示例、演示与审图素材、中档回归 | [体感小板原始需求](test-case-esp32-tilt.md)第一节 | [块映射、埋雷与回放](test-case-esp32-tilt-detail.md)；状态 planned |
 | 复现缺陷、查验证边界 | [布局回归输入](../internal/app/testdata/schematic-layout/README.md)、[发布证据](releases/evidence/README.md) | 必要旧引用见[历史证据索引](reviews/README.md)，过程记录查 Git 历史 |
 
 ## 信息只有一个维护位置

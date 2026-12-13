@@ -280,6 +280,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	started := time.Now().UTC()
+	autosaveMark := s.autosave.mark()
 	// Adaptive backoff (writehealth.go, REPORT round2 新 3): every forwarded
 	// outcome feeds the rolling per-window health; whitelisted idempotent
 	// actions get one light-read-gated retry; everything else passes failures
@@ -298,6 +299,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 			first.Warnings = append(first.Warnings, "superseded by daemon auto-retry (adaptive backoff)")
 			s.audit.Append(fromResponse(started, &req, first))
 			started = time.Now().UTC() // the final audit entry times the retry only
+			autosaveMark = s.autosave.mark()
 		},
 		sleep: time.Sleep,
 	}
@@ -305,6 +307,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	// an IDLE gap, never in the middle of a batch (autosave.go). Deferred rather
 	// than released inline so no early return can leak the counter.
 	defer s.beginClientAction(req.WindowID)()
+	// Writes in flight / last write time for hosts deciding whether they may
+	// quit (writeactivity.go, edadesk#59). Reads are a no-op.
+	defer s.writeActivity.begin(&req)()
 	guardedDispatch := func(ctx context.Context, req protocol.Request) (*protocol.Response, error) {
 		resp, err := s.forwardSchematicGeometry(ctx, req, target.dispatch)
 		// Normalize before adaptive health observes the outcome, so persistence
@@ -329,7 +334,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 		errResp := errorResponse(req.ID, "DISPATCH_FAILED", message, err.Error())
 		errResp.WindowID = req.WindowID // frozen identity of the actual routed connection
 		s.writeHealth.annotateDegraded(&req, &errResp)
-		if isTimeoutErr(err) {
+		if isDeadlineErr(err) {
 			s.writeHealth.annotateWriteTimeout(&req, &errResp, executionBudget)
 		}
 		s.audit.Append(fromResponse(started, &req, &errResp))
@@ -378,7 +383,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	// work reaches disk without the agent having to remember to save (no-op when
 	// autosave is disabled or the action doesn't mutate). See autosave.go.
 	if resp.OK {
-		s.maybeAutosave(&req, resp, started)
+		s.maybeAutosave(&req, resp, autosaveMark)
 	}
 	s.audit.Append(fromResponse(started, &req, resp))
 	writeJSON(w, http.StatusOK, resp)

@@ -189,8 +189,10 @@ handler 已完成，也不证明保存或重载成功；恢复观测、失败命
 PCB 的 `availability` 区分 `not-requested`、`available` 与 `unavailable`；只有库存 getter
 成功返回数组时，空数组才是已知为空。单个焊盘失败仍保留其他焊盘，并保留失败对象与错误。
 原始 `shape` / `specialPad`、角度和 native `uniqueId` 是快照事实；解析器不支持的形状是
-`unsupported`，getter 缺失或异常是 `unknown`，不能混为“无焊盘”。旧宽高快照只能提供
-显式的近似包络。`coverage.complete:false` 不阻止普通诊断或设计动作，但不能作为完整
+`unsupported`，getter 缺失或异常是 `unknown`，不能混为“无焊盘”。
+“当前算法”按命令区分：`pcb check` 在直边 POLYGON 的精确轮廓上判接触与净距，这类焊盘在其
+覆盖中计为已知；`pcb net-path`、布局检查与评分仍报 `unsupported`，含 ARC 边的一律 `unsupported`。
+旧宽高快照只能提供显式的近似包络。`coverage.complete:false` 不阻止普通诊断或设计动作，但不能作为完整
 几何验收通过的证据，显式评分门槛与严格检查必须报告未验证项。
 
 原理图 native netlist 不可用或器件 `netAmbiguous:true` 时，普通 connectivity 转换拒绝把
@@ -310,6 +312,8 @@ client/updateTime/version；显式实验规则 `dochead-volatile-v1` 仅投影�
 和网络类的规则绑定是两个独立对象，创建类不代表已经分配线宽规则。
 写后回读只证明内存状态；持久化仍需 save → reload → readback。此入口不代表支持 EDA
 全部系统偏好（网格、吸附等），也不通过恢复全局默认值来替代设置某一项。
+`net-color --role power|gnd` 按与 `pcb net-classes` 相同的网名/电压分类批量着色电源轨或地网，
+普通信号网保持默认色；逐网写入回读，任一网未确认即失败。
 
 ### 通用局部布局内核与 Lib 适配层
 
@@ -334,8 +338,13 @@ daemon、Connector、文件系统或 EasyEDA 对象。
 
 **宿主适配层**负责将原始快照和独立需求转换为内核输入，校验端点网络与层，并保存输入
 溯源。单端点入口为 `pcb route solve/check`，布局与所有声明网络的入口为
-`pcb layout solve/check/render`；不分发第二个 CLI、不通过子进程调用求解器。其他 Go 项目可
+`pcb layout solve/check/render`（另有离线摆放模拟 `pcb layout simulate`，复用 auto-place 规划器，不求解）；不分发第二个 CLI、不通过子进程调用求解器。其他 Go 项目可
 直接 import 同一 module。应用结果仍走既有 typed 执行链。
+
+宿主适配层按**对象对规则**取值：原生 Safe Spacing 是按对象类型成对的矩阵，走线、过孔、孔、
+槽孔区与板框、铺铜各有独立格值，快照保留全部格值和来源路径，不用一个标量代表所有对象。
+官方接口无法观测的类别（如封装内部非焊盘图元）记为 **unsupported** 并附原因，它既不是空，也
+不算已核实；离线通过不覆盖这些类别。
 
 单次 `pcbrouting.Solve` 为单层、零过孔、直线/45°路径；`pcbsolve` 的二层闭环固定装配面，
 组合 TOP/BOTTOM 与每网最多两个通孔，并要求全部声明网络共同存在。`found/pass` 只表示已找到
@@ -359,6 +368,11 @@ daemon、Connector、文件系统或 EasyEDA 对象。
 再检查板框、固定轴、外围所有权与已有铜。移动引起的机械冲突可继续驱动相邻可动组让位。
 搜索耗尽不归因为某个器件阻挡。初始布局阶段提前估算通道方向/容量属于下一项优化，不能
 以这里的局部修复能力宣称已经完成全局拥塞驱动布局。
+
+**A1 统一评价入口** `pcb layout eval` 在固定案例输入与预算下同时记录生产 solve 状态、
+生产独立 `pcbsolve.Check` 结论、以及由 `pkg/pcbsolve/evalcheck` 给出的 witness 判定；后者
+不调用 `Solve`/`Check`/`CheckJoint`，用独立几何算术核对人工路径。witness 只证明受限路径
+集合的可行性，`unsupported` 不等于通过，评价通过也不表示全局最优或现场 EDA 验收。
 
 ### PCB 求解的可行性、最优性与确定性
 
@@ -397,10 +411,20 @@ daemon、Connector、文件系统或 EasyEDA 对象。
 贴片焊盘，用最小线宽在本层泛洪，并按现场规则抽样合法过孔位（通孔逐层避开所有焊盘、过孔、板槽及每个
 有铜层上的走线、铜皮和禁布区，铜皮描边按半线宽外扩，未填充铜（热焊盘辐条、空心描边）只按实际线段计，不打盘中孔）。逃线半径从焊盘铜边缘起算。泛洪
 能到达的同网既有换层须有证据：过孔回读不含孔型与起止层，只有实测两层板上的过孔可证；通孔焊盘须
-采到 `metallization=true` 及有效钻孔（`ROUND`/`SLOT`、两向尺寸为正且小于焊盘铜）。证据不足的记为未验证，若是唯一出路则整体为 `incomplete`。三者都没有的焊盘为“被困”，报告列出围住它的焊盘、走线、过孔、铜皮、禁布区或板边。
+采到 `metallization=true` 及有效钻孔（`ROUND`/`SLOT`、两向尺寸为正且小于焊盘铜）。证据不足的记为未验证，若是唯一出路则整体为 `incomplete`。三者都没有的焊盘为“被困”，报告列出围住它的焊盘、走线、过孔、铜皮、禁布区或板边。直边多边形焊盘按精确铜形参与净距，泛洪从焊盘自身铜上的网格点起步（多边形不一定包含原点）；含弧边的多边形、specialPad 及形状未知的焊盘仍为 `incomplete`。
 它是逐脚的局部必要条件：不分配共享通道，不证明整网布通。器件或焊盘采集不全、板框或铜清单缺失、
 所用规则字段并非逐项从板上读到（含部分回退和旧快照）时为 `incomplete`，不当作通过。负片内电层的
 自动反焊盘不建模。
+
+**未布通网络诊断（offline-verified）**：`pcb route-diagnose` 以同一状态下 `pcb drc --json` 的
+`Connection Error` 行确定未通网络，不自行重建连通性，再对这些网络的贴片焊盘复用 `routability` 的泛洪与阻挡归因。
+网络级结论为 `trapped`（有焊盘被困，列出焊盘和阻挡对象并集）、`not-locally-trapped`（各焊盘都有出口，断点在
+焊盘之间的通道，不指出哪条通道）、`unknown`（几何不完整或焊盘未验证，整体 `incomplete`，不当作通过）。
+DRC 与 dump 是否来自同一次保存重载后的状态由调用方保证，命令无法核对。
+
+**扇出写入（offline-verified，未现场复验）**：`pcb fanout` 把 `status=pass` 且语义哈希与 `--board` 一致的 `escape-plan`
+预留写成真实走线和过孔，复用 `plan-apply` 的回读对账，并只锁定新建图元。扇出网络上已有铜时拒绝，
+避免替换语义删掉真实布线；写入后须保存、重载并重新回读，之后才交给官方路由器。
 
 让位以显式物理移动组为单位；功能区标签或画面中的“下面一排”不能替代器件/铜所有权。
 固定核心可关联独立可动外围组，但逐脚归属保持。联动按目标模块平移、阻挡组递归平移、
@@ -684,6 +708,13 @@ Type-C 粗线插头的护套明显宽于母座本体(母座 ~9mm,护套 ~12-13mm
 查不到时回落到 bbox 宽 + 余量并在 finding 里标 `plug-width=fallback`——**估算值必须自曝**,
 否则用户会把一个瞎猜的宽度当实测。判据落成 `connector-plug-clearance` 规则。
 
+### 装配包络间距(tidy envelope gap)
+`pcb tidy` 的判据：器件**完整渲染包络**(含丝印外框与位号，非 IPC courtyard)在同装配面上
+至少相隔 gap(默认 20mil = 0.5mm，assembly profile 的 min-gap 更大时取大)。它与 `layout-lint`
+的焊盘级 overlap/tight 是两把尺：后者证明可制造，前者是观感与焊接余量。tidy 只修这把尺上的
+冲突(最小推开 + 沿同网邻居收紧)，结果再用 lint 纯核复算，不得新增 blocking；lint 判为
+有意堆叠(altFit)或连接器壳下垫件的成对关系豁免。
+
 ### 布局质量的可计算维度(layout dimensions)—— #167
 
 「好布局」不是玄学。审一块外包交付的 box-v2 布局(166 器件 / 4 层 / 4G+GNSS 双 RF)时,
@@ -842,6 +873,15 @@ net ID、全量 verification、provenance 和复杂 PCB constraints；否则保�
 已有合法数字位号保留原拼写、前导零和声明顺序。只为非标准名称或未编号占位符分配
 未占用数字，功能名称保留在 role。原生 `uniqueId` 保持不变，避免影响 PCB 关联。
 
+多单元器件（传统多单元符号）在图上每个单元是独立实例，共享同一位号和 `uniqueId`，
+以 `<器件>.<单元>` 形式的 `subPartName` 区分，PCB 上只有一个封装。位号唯一性按器件实例判定：
+同一位号的多个实例只有在 `uniqueId` 相同且非空、`subPartName` 互不相同且同属一个器件、
+Agent 组件绑定一致、已解析的器件 UUID 不冲突时，才视为同一器件；任一身份缺失或冲突都按重复位号拒绝。
+连通性导出把这些单元合成一个 component：`subParts` 记录各单元名称、`primitiveId`、页面和摆放，
+`pins[].subPart` 记录引脚归属，component 自身不再有单一 `placement`。各单元引脚号必须互不重复。
+跨页单元同样合并。含 `subParts` 的 component 不能经 compose、materialize 或位号计划重新放置或改号，
+应保留原实例。
+
 ## 四、可信判据(reliable oracles)——判对错只信这些
 
 | 判什么 | ✅ 唯一可信 | ❌ 不可信 |
@@ -882,6 +922,7 @@ net ID、全量 verification、provenance 和复杂 PCB constraints；否则保�
 - **散布电源轨走信号层铺铜,不穿细线**:8 个散布 5V 焊盘无法用细线干净连;焊盘在顶层就**顶层铺一片 net-bound pour** 直连(`pour-fit --net 5V --layer 1`)。**同层多网 pour 靠优先级**:顶层 GND pour 优先级高会把 5V 挤没 → **删掉/降低竞争的 GND 顶层 pour** 让 5V 独占该层(「2 层接地」由 GND 内电层 + 底层 GND pour 兜)。
 - **tier② 原生自动布线** 布信号:route-short 84 clearance 的板,原生路由器 Track-to-Track 降到个位数(推挤/撕绕/规则原生一致);前提=P7.0 关键网/电源先布并 `track-lock`,对话框选「保留 + 只顶底层 + 忽略已在平面的电源网」。
 - **孤立铜清理**:被 `track-lock --all` 锁住的残留短轨桩 rip 不掉 → 先 `track-lock --net X --unlock` 再 `rip-up --net X`。
+- **锁定只改锁位**:`pcb.track.lock` 先用 `toAsync()+reset()` 取精确几何,再把精确字段与 `primitiveLock` 一起传给 `pcb_Primitive*.modify`,不用 `setState+done()` 全量回写,也不只传锁位;现场确认宿主会把未指定几何按 0.1 mil 写回(`24.0199/12.01 → 24/12`,#403)。无精确预读时拒绝写锁。精确读用 `toAsync()+reset()`;`pcb via-list` 默认精确,`--fast` 才是显示值;`pcb dump --include-copper` 也请求精确几何;已取整的孔用 `pcb via-modify` 修复。
 ## 芯片功能 Zone（原理图计算层）
 
 功能 zone 是一个已确认功能核心（芯片、接口或晶振等）与其专属外围的布局所有权边界，不是 Lib 库资产，

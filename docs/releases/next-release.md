@@ -1,3 +1,31 @@
+# v1.23.0 已发布
+
+当前正式版为 [v1.23.0](https://github.com/zhoushoujianwork/easyeda-agent/releases/tag/v1.23.0)（2026-12-02 发布）。
+本版一键布局绝不交出更差的板子并支持密板整组移动与 `--rigid`，新增离线 `pcb layout ripup`（含续算），连接器读出圆角矩形、
+`CARC` 与分段闭合板框，外壳按外接矩形生成时给出警告；连接器运行时有变化，按中版本发布。schema 3 定向范围，
+现场验收与独立复核通过，完整设计 E2E 延期 follow-up。来源、检查、资产 SHA256 与市场状态见 [v1.23.0 发布记录](release-1.23.md)。
+
+# v1.22.0 已发布
+
+当前正式版为 [v1.22.0](https://github.com/zhoushoujianwork/easyeda-agent/releases/tag/v1.22.0)（2026-11-28 发布）。
+本版新增 `easyeda selection`、多单元器件位号绑定、布线流水线、`pcb layout simulate` 与一键布局、auto-place v2 等，
+连接器运行时有变化，按中版本发布；schema 3 `cli-fixes` 定向范围，两轮现场验收与独立复核，完整设计 E2E 延期
+follow-up。来源、检查、资产 SHA256 与市场状态见 [v1.22.0 发布记录](release-1.22.md)。
+
+# v1.21.0 已发布
+
+当前正式版为 [v1.21.0](https://github.com/zhoushoujianwork/easyeda-agent/releases/tag/v1.21.0)（2026-11-25 发布）。
+本版新增连接器动作 `pcb.silk.delete` / `easyeda pcb silk-delete --id`（#341），按中版本发布；schema 3 `cli-fixes`
+定向范围：全量自动回归、EdaDesk DEV 现场按 ID 删除与保存重载回读、写前拒绝、v1.20.0 负对照；完整设计 E2E 延期
+follow-up。来源、检查、资产 SHA256 与市场状态见 [v1.21.0 发布记录](release-1.21.md)。
+
+# v1.20.0 已发布
+
+当前正式版为 [v1.20.0](https://github.com/zhoushoujianwork/easyeda-agent/releases/tag/v1.20.0)（2026-11-24 发布）。
+本版为 schema 3 `cli-fixes` 定向范围：全量自动回归、页面改名与宿主诊断、PCB 孔/槽几何与只读检查、
+v1.19.0 负对照、检查点与写前拒绝；完整设计 E2E 延期 follow-up。发布同时首次产出预构建 DSH bundle
+`easyeda-agent-dsh.tgz`。来源、检查、资产 SHA256 与市场状态见 [v1.20.0 发布记录](release-1.20.md)。
+
 # v1.18.2 已发布
 
 仅提升 `pcb plan-apply`（离线布线方案写回与对账）及公开 Skill 的对应说明，连接器运行时未变化，按 patch 版本发布。

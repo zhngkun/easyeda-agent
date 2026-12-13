@@ -43,20 +43,28 @@ import (
 // 0 = 未知（POLYGON 焊盘 padExtent 返回 null）——下游必须把 0 当"测不到"而不是
 // "尺寸为零"。Layer 是焊盘的铜层：1=top / 2=bottom / 12=multi(通孔桶，每层导通)。
 type boardPad struct {
-	ID                string            `json:"primitiveId,omitempty"`
-	Number            string            `json:"padNumber"`
-	Net               string            `json:"net"`
-	Layer             int               `json:"layer"`
-	X                 float64           `json:"x"`
-	Y                 float64           `json:"y"`
-	W                 float64           `json:"width,omitempty"`
-	H                 float64           `json:"height,omitempty"`
-	Rotation          float64           `json:"rotation"`
-	PadType           int               `json:"padType,omitempty"` // 0=NORMAL 1=TEST 2=MARK_POINT
-	Shape             any               `json:"shape,omitempty"`
-	SpecialPad        any               `json:"specialPad,omitempty"`
-	Hole              any               `json:"hole,omitempty"` // raw drill tuple, 10 mil units; see enclosure.PadHoleMM
-	Metallization     *bool             `json:"metallization,omitempty"`
+	ID            string   `json:"primitiveId,omitempty"`
+	Number        string   `json:"padNumber"`
+	Net           string   `json:"net"`
+	Layer         int      `json:"layer"`
+	X             float64  `json:"x"`
+	Y             float64  `json:"y"`
+	W             float64  `json:"width,omitempty"`
+	H             float64  `json:"height,omitempty"`
+	Rotation      float64  `json:"rotation"`
+	PadType       int      `json:"padType,omitempty"` // 0=NORMAL 1=TEST 2=MARK_POINT
+	Shape         any      `json:"shape,omitempty"`
+	SpecialPad    any      `json:"specialPad,omitempty"`
+	Hole          any      `json:"hole,omitempty"`         // raw drill tuple, 10 mil or mil; see pcbmodel.DrillTupleMil
+	HoleOffsetX   *float64 `json:"holeOffsetX,omitempty"`  // raw, unit unverified
+	HoleOffsetY   *float64 `json:"holeOffsetY,omitempty"`  // raw, unit unverified
+	HoleRotation  *float64 `json:"holeRotation,omitempty"` // relative to the pad, radians or degrees; see pcbHoleRotationDeg
+	Metallization *bool    `json:"metallization,omitempty"`
+	// Derived at capture time only (pcb_pad_geometry.go); consumers recompute
+	// from the raw fields above rather than trusting a stored projection.
+	HoleGeometry      *pcbHoleGeometry  `json:"holeGeometry,omitempty"`
+	ShapeBBox         *layoutBBox       `json:"shapeBBox,omitempty"`    // exact POLYGON bbox, absolute mil
+	ExtentSource      string            `json:"extentSource,omitempty"` // set when width/height are derived here
 	SpecialPadPresent *bool             `json:"specialPadPresent,omitempty"`
 	Availability      map[string]string `json:"availability,omitempty"`
 	CaptureErrors     map[string]any    `json:"captureErrors,omitempty"`
@@ -96,13 +104,16 @@ type boardComp struct {
 // unsupported shapes. Legacy extents remain usable for layout diagnostics, but
 // do not certify a copper shape or a complete inspection.
 type pcbGeometryCoverage struct {
-	Complete                      bool               `json:"complete"`
-	ComponentsInventoryKnown      bool               `json:"componentsInventoryKnown"`
-	PadsInventoryKnown            bool               `json:"padsInventoryKnown"`
-	ComponentCount                int                `json:"componentCount"`
-	TotalPads                     int                `json:"totalPads"`
-	KnownGeometryPads             int                `json:"knownGeometryPads"`
-	UnsupportedGeometryPads       int                `json:"unsupportedGeometryPads"`
+	Complete                 bool `json:"complete"`
+	ComponentsInventoryKnown bool `json:"componentsInventoryKnown"`
+	PadsInventoryKnown       bool `json:"padsInventoryKnown"`
+	ComponentCount           int  `json:"componentCount"`
+	TotalPads                int  `json:"totalPads"`
+	KnownGeometryPads        int  `json:"knownGeometryPads"`
+	UnsupportedGeometryPads  int  `json:"unsupportedGeometryPads"`
+	// ExactClearancePads counts unsupported pads whose copper is still exact
+	// for clearance (straight-edged POLYGON); see clearanceComplete.
+	ExactClearancePads            int                `json:"exactClearancePads"`
 	UnknownGeometryPads           int                `json:"unknownGeometryPads"`
 	LegacyGeometryPads            int                `json:"legacyGeometryPads"`
 	UnverifiedPads                []pcbUnverifiedPad `json:"unverifiedPads,omitempty"`
@@ -196,6 +207,14 @@ func pcbMeasuredPad(p boardPad, ref string) (pcbPadP, string, string) {
 }
 
 func (s *boardSnapshot) geometryCoverage(requireBBox bool) pcbGeometryCoverage {
+	return s.coverageFor(requireBBox, false)
+}
+
+// coverageFor with exactPolygonContact is the coverage of `pcb check`, which
+// measures pad contact and clearance on a straight-edged POLYGON's exact
+// contour (#404), so such pads count as known geometry there. ARC-edged
+// polygons and other unsupported shapes stay unsupported.
+func (s *boardSnapshot) coverageFor(requireBBox, exactPolygonContact bool) pcbGeometryCoverage {
 	c := pcbGeometryCoverage{ComponentsInventoryKnown: s != nil && s.Components != nil, PadsInventoryKnown: true}
 	if s != nil && s.ComponentsAvailability != "" && s.ComponentsAvailability != "available" {
 		c.ComponentsInventoryKnown = false
@@ -227,7 +246,10 @@ func (s *boardSnapshot) geometryCoverage(requireBBox bool) pcbGeometryCoverage {
 		}
 		for _, p := range component.Pads {
 			c.TotalPads++
-			_, status, reason := pcbLayoutPadGeometry(p, component.Designator)
+			parsed, status, reason := pcbLayoutPadGeometry(p, component.Designator)
+			if exactPolygonContact && status == "unsupported" && parsed.exactPolygon() {
+				status, reason = "available", ""
+			}
 			if status != "available" {
 				c.UnverifiedPads = append(c.UnverifiedPads, pcbUnverifiedPad{ComponentPrimitiveID: component.ID,
 					Designator: component.Designator, PrimitiveID: p.ID, PadNumber: p.Number, Status: status, Reason: reason,
@@ -238,6 +260,9 @@ func (s *boardSnapshot) geometryCoverage(requireBBox bool) pcbGeometryCoverage {
 				c.KnownGeometryPads++
 			case "unsupported":
 				c.UnsupportedGeometryPads++
+				if parsed.exactClearanceKnown() {
+					c.ExactClearancePads++
+				}
 			default:
 				c.UnknownGeometryPads++
 				if p.Shape == nil && p.W > 0 && p.H > 0 {
@@ -262,13 +287,40 @@ func (s *boardSnapshot) geometryCoverage(requireBBox bool) pcbGeometryCoverage {
 	return c
 }
 
+// clearanceComplete is Complete for checks that only measure distances to pad
+// copper (pcbExactPadSegmentGap), not pad contact: a straight-edged POLYGON
+// pad is exact copper there. limitations lists what still blocks it.
+func (c pcbGeometryCoverage) clearanceComplete() (bool, []string) {
+	var out []string
+	if !c.ComponentsInventoryKnown {
+		out = append(out, "components inventory is unavailable")
+	}
+	if len(c.MissingPadInventoryComponents) > 0 {
+		out = append(out, "pad inventory unavailable/incomplete for "+joinCapped(c.MissingPadInventoryComponents, 12))
+	}
+	if len(c.MissingBBoxComponents) > 0 {
+		out = append(out, "rendered bbox unavailable for "+joinCapped(c.MissingBBoxComponents, 12))
+	}
+	if n := c.UnsupportedGeometryPads - c.ExactClearancePads; n > 0 {
+		out = append(out, fmt.Sprintf("%d pad(s) have captured source shapes unsupported by exact clearance (arc-edged POLYGON, specialPad or unknown shape)", n))
+	}
+	if c.UnknownGeometryPads > 0 {
+		out = append(out, fmt.Sprintf("%d pad(s) have unknown source geometry (%d legacy extent-only)", c.UnknownGeometryPads, c.LegacyGeometryPads))
+	}
+	return len(out) == 0 && c.PadsInventoryKnown, out
+}
+
 func pcbReadbackCoverage(result map[string]any, requireBBox bool) pcbGeometryCoverage {
+	return pcbReadbackCoverageFor(result, requireBBox, false)
+}
+
+func pcbReadbackCoverageFor(result map[string]any, requireBBox, exactPolygonContact bool) pcbGeometryCoverage {
 	components, ok := result["components"].([]any)
 	if !ok {
-		return (&boardSnapshot{}).geometryCoverage(requireBBox)
+		return (&boardSnapshot{}).coverageFor(requireBBox, exactPolygonContact)
 	}
 	snap := &boardSnapshot{Components: parseBoardComponents(result)}
-	c := snap.geometryCoverage(requireBBox)
+	c := snap.coverageFor(requireBBox, exactPolygonContact)
 	if len(snap.Components) != len(components) {
 		c.ComponentsInventoryKnown, c.PadsInventoryKnown, c.Complete = false, false, false
 		c.Limitations = append(c.Limitations, "components inventory contains malformed records")
@@ -481,6 +533,9 @@ type boardSnapshot struct {
 	CopperLayers           int                  `json:"copperLayers,omitempty"`
 	Rules                  *boardRules          `json:"rules,omitempty"`
 	Copper                 *boardCopperSnapshot `json:"copper,omitempty"`
+	// FootprintHoles are drills drawn as footprint fills (NPTH pegs), read
+	// from footprint sources with --include-copper; see boardFootprintHole.
+	FootprintHoles []boardFootprintHole `json:"footprintHoles,omitempty"`
 	// RoutedLines 是抓取时板上已布铜线段数（pcb.line.list 计数）。指针三态：
 	// nil = 旧 dump/没读到（未知），0 = 真没布线。routable 维用它对**成品板**
 	// 诚实 —— ratsnest 交叉不知道板子已经布完了，五块开源好板校准实锤该维在
@@ -492,7 +547,17 @@ type boardSnapshot struct {
 	SemanticSHA256 string              `json:"semanticSha256,omitempty"`
 	Capture        *pcbCaptureEvidence `json:"capture,omitempty"`
 	Availability   map[string]string   `json:"availability,omitempty"`
+	// Unsupported names geometry the official API cannot observe, with the
+	// reason. Such categories are neither empty nor verified (#309).
+	Unsupported map[string]string `json:"unsupported,omitempty"`
 }
+
+const pcbFootprintNonPadPrimitives = "footprintNonPadPrimitives"
+
+// pcbFootprintNonPadReason: the component API exposes pads only, so slot
+// regions, keepouts and fills drawn inside a footprint are invisible to
+// copper/regions/fills inventories and to offline checks built on them.
+const pcbFootprintNonPadReason = "official component API exposes only pads of placed footprints; slot regions, keepout/rule regions and fills inside footprints are not observable (pcb dump --include-copper reads only round Multi/Hole-layer drills from footprint sources, as footprintHoles) — confirm them with native DRC"
 
 // boardCopperSnapshot keeps the connector's exact JSON projections.  The list
 // actions are already the public typed schema; retaining their objects avoids a
@@ -520,7 +585,17 @@ type boardRules struct {
 	ViaDrillMil            float64 `json:"viaDrillMil"`
 	ViaDiameterMil         float64 `json:"viaDiameterMil"`
 	CopperToEdgeMil        float64 `json:"copperToEdgeMil"`
-	Source                 string  `json:"source"` // live | fallback
+	// ZoneToEdgeMil, HoleToTrackMil and SlotToTrackMil are the native object-pair
+	// cells (0 = absent in snapshots that predate them, i.e. not measured).
+	// CopperToEdgeMil is the routed-copper (Track/Via) outline cell.
+	ZoneToEdgeMil  float64 `json:"zoneToEdgeMil,omitempty"`
+	HoleToTrackMil float64 `json:"holeToTrackMil,omitempty"`
+	SlotToTrackMil float64 `json:"slotToTrackMil,omitempty"`
+	// SpacingMil holds every measured Safe Spacing cell ("Row↔Column", mil);
+	// SpacingSource names its rule path and declared unit.
+	SpacingMil    map[string]float64 `json:"spacingMil,omitempty"`
+	SpacingSource string             `json:"spacingSource,omitempty"`
+	Source        string             `json:"source"` // live | fallback
 	// Measured lists rule fields read from the board (pcbRuleField*); absent in
 	// snapshots that predate per-field provenance, which therefore prove nothing
 	// field by field.
@@ -534,6 +609,8 @@ func rulesToBoard(r pcbRules) *boardRules {
 		PowerWidthMil: r.powerWidthMil, TrackWidthMinMil: r.trackWidthMinMil,
 		ViaDrillMil: r.viaDrillMil, ViaDiameterMil: r.viaDiameterMil,
 		CopperToEdgeMil: r.copperToEdgeMil, Source: r.source,
+		ZoneToEdgeMil: r.zoneToEdgeMil, HoleToTrackMil: r.holeToTrackMil, SlotToTrackMil: r.slotToTrackMil,
+		SpacingMil: r.spacingMil, SpacingSource: r.spacingSource,
 		Measured: append([]string(nil), r.measured...),
 	}
 }
@@ -548,12 +625,18 @@ func (b *boardRules) toPcbRules() pcbRules {
 		// conservative single-scalar behavior instead of silently assuming 4mil.
 		trackTrack = b.ClearanceMil
 	}
+	zone := b.ZoneToEdgeMil
+	if zone <= 0 {
+		zone = b.CopperToEdgeMil // older snapshots recorded the zone cell here
+	}
 	return pcbRules{
 		clearanceMil: b.ClearanceMil, clearanceTrackTrackMil: trackTrack,
 		trackWidthMil: b.TrackWidthMil,
 		powerWidthMil: b.PowerWidthMil, trackWidthMinMil: b.TrackWidthMinMil,
 		viaDrillMil: b.ViaDrillMil, viaDiameterMil: b.ViaDiameterMil,
 		copperToEdgeMil: b.CopperToEdgeMil, source: b.Source,
+		zoneToEdgeMil: zone, holeToTrackMil: b.HoleToTrackMil, slotToTrackMil: b.SlotToTrackMil,
+		spacingMil: b.SpacingMil, spacingSource: b.SpacingSource,
 		measured: append([]string(nil), b.Measured...),
 	}
 }
@@ -597,6 +680,7 @@ func (s *boardSnapshot) toCheckPads() []pcbPadP {
 				continue
 			}
 			measured, _, _ := pcbMeasuredPad(p, c.Designator)
+			measured.Hole = pcbPadHoleGeometry(p)
 			out = append(out, measured)
 		}
 	}
@@ -774,6 +858,13 @@ func parseBoardComponents(result map[string]any) []boardComp {
 				if m, ok := pm["metallization"].(bool); ok {
 					p.Metallization = &m
 				}
+				for key, dst := range map[string]**float64{"holeOffsetX": &p.HoleOffsetX, "holeOffsetY": &p.HoleOffsetY, "holeRotation": &p.HoleRotation} {
+					if v, ok := asFloatOK(pm[key]); ok && allFinite(v) {
+						*dst = &v
+					}
+				}
+				enrichPolygonPadExtent(&p)
+				p.HoleGeometry = pcbPadHoleGeometry(p)
 				if present, known := pm["specialPadPresent"].(bool); known {
 					p.SpecialPadPresent = &present
 				}
@@ -881,6 +972,8 @@ func fetchBoardSnapshot(cfg *appConfig, window string, opts boardSnapshotOpts) (
 			missingBBox++
 		}
 	}
+	snap.Availability[pcbFootprintNonPadPrimitives] = "unsupported"
+	snap.Unsupported = map[string]string{pcbFootprintNonPadPrimitives: pcbFootprintNonPadReason}
 	if missingBBox > 0 {
 		snap.note("%d/%d component(s) have no rendered bbox — geometric dimensions degrade to anchor points", missingBBox, len(snap.Components))
 	}
@@ -1002,6 +1095,7 @@ func fetchBoardSnapshot(cfg *appConfig, window string, opts boardSnapshotOpts) (
 				snap.Availability["copper"] = "unknown"
 			}
 		}
+		snap.fetchFootprintHoles(cfg, window, capture)
 	}
 	if capture.mismatch != nil {
 		return snap, capture.mismatch
@@ -1038,7 +1132,7 @@ func (s *boardSnapshot) fetchCopper(cfg *appConfig, window string, capture *pcbC
 		c.Availability[name] = "available"
 		return res.Result
 	}
-	lineResult := read("routing", "pcb.line.list", nil, "lines", &c.Lines)
+	lineResult := read("routing", "pcb.line.list", map[string]any{"precise": true}, "lines", &c.Lines)
 	if lineResult != nil {
 		if arcs, ok := lineResult["arcs"].([]any); ok {
 			c.Arcs = arcs
@@ -1049,8 +1143,16 @@ func (s *boardSnapshot) fetchCopper(cfg *appConfig, window string, capture *pcbC
 			c.Availability["routing"] = "unknown"
 			s.note("copper routing arc availability is unknown")
 		}
+		if precise, ok := lineResult["precise"].(bool); ok && !precise {
+			s.note("copper routing sizes are display-rounded (0.1 mil) because precise track readback was unavailable")
+		}
 	}
-	read("vias", "pcb.via.list", nil, "vias", &c.Vias)
+	viaResult := read("vias", "pcb.via.list", map[string]any{"precise": true}, "vias", &c.Vias)
+	if viaResult != nil {
+		if precise, ok := viaResult["precise"].(bool); ok && !precise {
+			s.note("via drill/outer diameters are display-rounded (0.1 mil) because precise via readback was unavailable")
+		}
+	}
 	read("pours", "pcb.pour.list", nil, "pours", &c.Pours)
 	read("poured", "pcb.poured.list", nil, "poured", &c.Poured)
 	read("regions", "pcb.region.list", nil, "regions", &c.Regions)
@@ -1064,6 +1166,34 @@ func (s *boardSnapshot) fetchCopper(cfg *appConfig, window string, capture *pcbC
 			}
 		}
 	}
+}
+
+// fetchFootprintHoles records footprint-drawn drills. availability
+// footprintHoles is available only when every footprint source was read and
+// every hole was placed with a verified transform.
+func (s *boardSnapshot) fetchFootprintHoles(cfg *appConfig, window string, capture *pcbCaptureEvidence) {
+	s.Availability["footprintHoles"] = "unknown"
+	res, err := capture.read(cfg, "pcb.footprint.holes", window, nil)
+	if err != nil || res == nil {
+		s.note("footprint holes unreadable (%v)", err)
+		return
+	}
+	holes, problems := parseFootprintHoles(res.Result, s.Components)
+	s.FootprintHoles = holes
+	unknown := 0
+	for _, h := range holes {
+		if h.Status != "available" {
+			unknown++
+		}
+	}
+	if unknown > 0 {
+		problems = append(problems, fmt.Sprintf("%d footprint hole(s) have unknown board geometry", unknown))
+	}
+	if len(problems) > 0 {
+		s.note("footprint holes incomplete: %s", joinCapped(problems, 8))
+		return
+	}
+	s.Availability["footprintHoles"] = "available"
 }
 
 func boardSnapshotSemanticSHA256(s *boardSnapshot) (string, error) {

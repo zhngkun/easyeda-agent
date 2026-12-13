@@ -153,7 +153,7 @@ func dispatchTimed(cfg *appConfig, action, window string, payload any, timeout t
 		return libraryWriteFailureError(action, respBody, errors.Join(errActionFailed, &actionError{Action: action, Code: parsed.Error.Code,
 			Message: parsed.Error.Message, Detail: parsed.Error.Detail}))
 	}
-	if action == "pcb.silk.align" || action == "pcb.silk.set" || action == "schematic.attribute.move" {
+	if action == "pcb.silk.align" || action == "pcb.silk.set" || action == "pcb.silk.delete" || action == "schematic.attribute.move" {
 		var envelope struct {
 			Result map[string]any `json:"result"`
 		}
@@ -166,7 +166,32 @@ func dispatchTimed(cfg *appConfig, action, window string, payload any, timeout t
 		if err := silkSetResultError(action, envelope.Result, respBody); err != nil {
 			return err
 		}
+		if err := silkDeleteResultError(action, envelope.Result, respBody); err != nil {
+			return err
+		}
 		return silkAlignmentError(action, envelope.Result)
+	}
+	if action == "schematic.component.place" {
+		var envelope struct {
+			Result map[string]any `json:"result"`
+		}
+		if err := json.Unmarshal(respBody, &envelope); err != nil {
+			return errActionFailed
+		}
+		if err := schPlaceResultError(envelope.Result); err != nil {
+			return err
+		}
+	}
+	if action == "schematic.page.create" {
+		var envelope struct {
+			Result map[string]any `json:"result"`
+		}
+		if err := json.Unmarshal(respBody, &envelope); err != nil {
+			return errActionFailed
+		}
+		if err := schPageCreateResultError(envelope.Result); err != nil {
+			return err
+		}
 	}
 	if isVerifiedLibraryWrite(action) {
 		var envelope struct {
@@ -176,6 +201,24 @@ func dispatchTimed(cfg *appConfig, action, window string, payload any, timeout t
 			return libraryWriteFailureError(action, respBody, errors.Join(errActionFailed, err))
 		}
 		return libraryWriteResultError(action, envelope.Result, respBody)
+	}
+	if action == "pcb.route.delete" {
+		var envelope struct {
+			Result map[string]any `json:"result"`
+		}
+		if err := json.Unmarshal(respBody, &envelope); err != nil {
+			return errActionFailed
+		}
+		return routeDeleteResultError(action, envelope.Result)
+	}
+	if action == "pcb.track.lock" {
+		var envelope struct {
+			Result map[string]any `json:"result"`
+		}
+		if err := json.Unmarshal(respBody, &envelope); err != nil {
+			return errActionFailed
+		}
+		return trackLockResultError(action, envelope.Result)
 	}
 	switch action {
 	case "schematic.save", "pcb.save":
@@ -199,6 +242,7 @@ func dispatchTimed(cfg *appConfig, action, window string, payload any, timeout t
 			return fmt.Errorf("%s: page rename not verified; preserve this response and read the current page name before any retry", action)
 		}
 	case "schematic.netflag.create", "schematic.power.connect_pin", "pcb.region.create", "pcb.add_component",
+		"pcb.via.modify",
 		"schematic.primitives.delete", "schematic.component.delete", "schematic.pin.disconnect",
 		"board.delete", "pcb.document.delete", "board.new", "pcb.model3d.set_transform", "pcb.model3d.bind":
 		if parsed.Result.Partial || (parsed.Result.Verified != nil && !*parsed.Result.Verified) {
@@ -308,6 +352,28 @@ type unverifiedSilkSetError struct{ rawResponse string }
 
 func (*unverifiedSilkSetError) Error() string {
 	return "pcb.silk.set: write not verified; preserve the raw response, appliedIds and fresh field values before recomputing; do not blindly retry"
+}
+
+// unverifiedSilkDeleteError keeps the raw response so apply can journal it and
+// refuse to hide or replay the delete through a generic verify/retry.
+type unverifiedSilkDeleteError struct{ rawResponse, primitiveID, detail string }
+
+func (e *unverifiedSilkDeleteError) Error() string {
+	return fmt.Sprintf("pcb.silk.delete: deletion not verified (primitiveId=%s, %s); read pcb.silk.list for the fresh state before retrying", e.primitiveID, e.detail)
+}
+
+// silkDeleteResultError accepts a pcb.silk.delete only when the connector
+// reports the delete acknowledged AND a fresh inventory shows the id gone.
+func silkDeleteResultError(action string, result map[string]any, raw []byte) error {
+	if action != "pcb.silk.delete" {
+		return nil
+	}
+	id := asString(result["primitiveId"])
+	if id == "" || result["deleted"] != true || result["verified"] != true || result["partial"] == true {
+		return &unverifiedSilkDeleteError{rawResponse: string(raw), primitiveID: id,
+			detail: fmt.Sprintf("deleted=%v verified=%v partial=%v", result["deleted"], result["verified"], result["partial"])}
+	}
+	return nil
 }
 
 func silkSetResultError(action string, result map[string]any, raw []byte) error {
@@ -573,6 +639,9 @@ func requestActionOnce(cfg *appConfig, action, window string, payload any, timeo
 	if err := silkSetResultError(action, res.Result, respBody); err != nil {
 		return res, err
 	}
+	if err := silkDeleteResultError(action, res.Result, respBody); err != nil {
+		return res, err
+	}
 	return res, pcbImportResultError(action, res.Result)
 }
 
@@ -627,8 +696,11 @@ func dispatchCaptureTimed(cfg *appConfig, action, window string, payload any, st
 
 	var parsed struct {
 		OK        bool           `json:"ok"`
+		WindowID  string         `json:"windowId,omitempty"`
+		CreatedAt time.Time      `json:"createdAt,omitempty"`
 		Result    map[string]any `json:"result"`
 		Artifacts []artifactRef  `json:"artifacts"`
+		Context   *actionContext `json:"context"`
 		Error     *struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
@@ -647,7 +719,7 @@ func dispatchCaptureTimed(cfg *appConfig, action, window string, payload any, st
 		}
 		return nil, libraryWriteFailureError(action, respBody, errActionFailed)
 	}
-	res := &actionResult{OK: parsed.OK, Result: parsed.Result, Artifacts: parsed.Artifacts}
+	res := &actionResult{OK: parsed.OK, WindowID: parsed.WindowID, CreatedAt: parsed.CreatedAt, Result: parsed.Result, Artifacts: parsed.Artifacts, Context: parsed.Context}
 	if err := libraryWriteResultError(action, res.Result, respBody); err != nil {
 		return res, err
 	}
@@ -658,6 +730,9 @@ func dispatchCaptureTimed(cfg *appConfig, action, window string, payload any, st
 		return res, err
 	}
 	if err := silkSetResultError(action, res.Result, respBody); err != nil {
+		return res, err
+	}
+	if err := silkDeleteResultError(action, res.Result, respBody); err != nil {
 		return res, err
 	}
 	return res, pcbImportResultError(action, res.Result)
@@ -1183,6 +1258,10 @@ func stripArtifactNesting(p string) string {
 				}
 				return "."
 			}
+			if trimmed == filepath.VolumeName(clean) {
+				// "C:" alone is the current directory of drive C, not its root.
+				return trimmed + sep
+			}
 			return trimmed
 		}
 	}
@@ -1458,4 +1537,25 @@ func serviceName(body []byte) string {
 		return ""
 	}
 	return payload.Service
+}
+
+// schPageCreateResultError fails a page that was created but not saved or not
+// switched back (#421). The page exists (#151); the result names what is left.
+func schPageCreateResultError(result map[string]any) error {
+	na, _ := result["notApplied"].([]any)
+	if len(na) == 0 {
+		return nil
+	}
+	return fmt.Errorf("partial apply: created page %v but not all follow-up steps applied (notApplied: %v); the page exists — save it with `sch save --doc %v` or switch back as needed", result["pageUuid"], na, result["pageUuid"])
+}
+
+// schPlaceResultError turns a placement whose stored state differs from the
+// request (#423: rotation stored mirrored and not correctable) into a failing
+// exit. The part stays on the canvas (#151); the result names what to fix.
+func schPlaceResultError(result map[string]any) error {
+	na, _ := result["notApplied"].([]any)
+	if len(na) == 0 {
+		return nil
+	}
+	return fmt.Errorf("partial apply: placed %v but not as requested (notApplied: %v); the part is on the canvas — fix it with `sch modify` and re-read", result["primitiveId"], na)
 }

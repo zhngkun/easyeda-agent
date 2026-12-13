@@ -4,7 +4,7 @@ description: "通过本地 easyeda CLI、daemon 和连接器操作嘉立创EDA�
 license: MIT
 metadata:
   author: zhoushoujianwork
-  version: "1.19.0"
+  version: "1.26.1"
   homepage: "https://github.com/zhoushoujianwork/easyeda-agent"
 ---
 
@@ -18,12 +18,15 @@ metadata:
 
 1. 明确供电、接口、机械与装配约束；已有授权内自主完成常规取舍，只澄清影响目标的缺失信息。
 2. 现场读写前用 `easyeda health` 确认用户已打开的内置浏览器 Web EDA、工程和文档。
-   宿主要求 V4；连接或版本异常按[环境配置](references/environment-setup.md)处理，不擅自切换桌面版。
+   daemon 不可达、`windows` 为空或窗口与目标不符时，按[冷启动与目标窗口](references/environment-setup.md#冷启动与目标窗口)
+   请用户打开目标工程和文档并有界回读；不由 Agent 拉起或切换桌面版，不用 GUI 兜底。
+   宿主要求 V4；连接或版本异常按[环境配置](references/environment-setup.md)处理。
 3. 保留原始快照，核实真实库身份、完整引脚、网络、NC、几何与规则；未知不能当作空或 NC。
 4. 在源副本中明确连接、核心外围归属、单位与约束，生成候选并检查和预览。
    求解器、样例或模型生成的数据均须满足[数据契约](references/schematic-data.md#数据驱动架构基准)；不强制某个求解器。
 5. 用当前 `--help` / `easyeda actions` 核对接口，从新鲜快照生成计划，支持 dry-run 时先检查。
    仅经 Cobra 子命令、typed action 或 `easyeda apply` 写入；同一窗口的调用串行执行。
+   手写 playbook 的字段、`$.` 断言/捕获路径与判定式写法见 `easyeda sch apply --help`，先 `--dry-run` 校验。
 6. 操作后检查宿主弹窗/进度阻塞，按[恢复流程](references/environment-setup.md#宿主弹窗与进度阻塞)处理；CLI 成功不等于界面无阻塞。
    回读身份、逐脚连接和实际几何，与目标对账。部分成功、超时或 stale ID 时先回读，再修源并重算。
 7. 稳定检查点显式保存；最终完成 `save → doc reload → fresh readback/render`。
@@ -42,11 +45,35 @@ metadata:
   同名网络、同框或高分不能代替要求的外围实际直连；功能归属与网名分别核验（`sch check` 按已登记模块报 `peripheral-not-direct`，严格门禁失败）。
 - 位号参与碰撞与入框检查；其余属性保留原值，最终导图仍须检查全部可见文字，不能由零碰撞推断无叠字。
 - PCB 按真实机械、回流与器件要求安排布局；采集缺测不等于空，检查须说明几何与铜的覆盖范围。
+  自检前先 `pcb tidy` 审方案后 `--apply`，把包络重叠和不足 0.5mm 焊接间距的器件推开并收紧松散小件。
   完成前按[布局规则](references/pcb-layout.md)通过连续两轮自检，第二轮包含保存重载和新回读；修复后重来。
-  展示最新回读版本并获用户确认后进入整板布线；确认前仅允许规则范围内的电源模块局部连接。
+  完成后展示最新回读版本的布局复核包，再按下条写入授权进入整板布线。
+- 布线顺序是硬性的：先声明差分对，细间距主控先 fanout 留出线通道，再布通全部电源干线（不贴 QFN 外围绕圈）并铺 GND（GND 只为电源芯片回流和晶振包地走线，其余靠铺铜+缝合孔），DRC 里不再有电源网未连通后，再布差分对并量 skew，最后补普通信号；
+  差分对换两种方法仍不通就标“待处理”继续补信号，一处不通不结束任务
+  （见[电源与差分先行](references/pcb-routing.md#电源与差分先行硬性顺序)）。
+- 布线是增量的：每轮先 save → reload → DRC 落盘，只补 `Connection Error` 里的网络，只拆点名挡路的网；
+  不把整板拆光重来当常规手段（见[增量补线](references/pcb-routing.md#增量补线保留已布好的铜只补剩下的)）。
+- 写入授权：用户已给出范围或判定规则（如“完成布线”“删孤立过孔”）时，按新鲜回读筛选目标对象，
+  直接提出写入批次，把目标、dry-run 计数和影响写进执行计划与审批理由，不再停下来口头确认。
+  宿主提供审批卡或 Auto 模式时，由宿主按原有权限判定该批次；没有宿主审批能力时，整板布线和破坏性操作
+  （`pcb clear`、`--include-locked`、批量删除）仍须用户已显式授权该范围，未授权时展示计划并请求授权。
+  只有回读无法确定目标对象、需求冲突或须用户取舍时才提问。授权不豁免新鲜回读和写后 `save → reload → readback`。
 - 临时隐藏属性只能使用可恢复的 typed 视图接口，保存旧值、恢复并回读；不改属性内容来隐藏问题。
 - DRC、连接检查、几何和图面分别说明覆盖事实；原生 `pcb drc` 的 `passed:false` 是失败，SCH 的 INFO 不等于错误。
   离线通过、导出成功或截图不能代替现场持久化、制造或硬件验证。
+
+## 阶段入口与收尾
+
+每个阶段先做“进入动作”，结束前做“收尾动作”；缺了就回到本阶段补，不带着欠账进下一阶段。
+详细命令与判据见[阶段入口与收尾](references/design-flow.md#阶段入口与收尾)。
+
+| 阶段 | 进入先做 | 收尾必做 |
+|---|---|---|
+| 开工（工程配置） | `health` 核对工程与文档；读规则与叠层 | 规则/叠层按需求设好并回读；网络颜色也属工程配置，PCB 有网络后第一时间做 |
+| 原理图 | 原始快照、真实引脚与网络 | `sch check` 无阻塞后做一遍紧凑布局（`sch zone-arrange` 审阅计划再落地），保存重载回读 |
+| PCB 布局 | 导入后先电源网着色（`pcb config net-color --role power`，信号保持默认色），再按顺序：板框+圆角 → 螺丝孔 → 原点 → 器件布局 | `pcb layout-lint` 无重叠/出框/短路（有 `pcb tidy` 时先整理），两轮自检，展示复核包 |
+| PCB 布线 | 新 dump 作基线；重新确认无器件重叠 | 按优先级：fanout → 电源干线+GND 铺铜 → 差分 → 普通信号；GND 只走电源芯片回流与晶振包地；DRC 落盘无连接错误 |
+| 丝印与收尾 | 布线 DRC 已收敛 | 丝印方向/位号/极性（`pcb silk-plan`），重铺铜，`save → reload → DRC/check` 终检 |
 
 ## 按任务读取
 
@@ -54,6 +81,8 @@ metadata:
 
 应用集成可用 `easyeda skill read --stage requirements|schematic|pcb-init|pcb-layout|pcb-routing|check|enclosure|delivery`
 离线取得本入口与对应阶段章节的实际全文、版本和 SHA256。读取缺章即失败，不以摘要替代。
+长会话可加 `--index` 只取本入口全文和各章标题目录（序号、层级、字符数），再用
+`--section references/<章>.md#<序号>`（可重复；只写章路径即整章）读取本次工作需要的小节；没读到的规则不能当作已遵守。
 这只证明正文已提供，不能证明规则已执行；每阶段仍须按正文形成输入、约束、计划、执行、
 回读和验收证据，不能把链路冒烟或 DRC/DFM 零项称为完整设计规范通过。
 
@@ -70,6 +99,7 @@ metadata:
 | 新建、打开、导出或迁移工程 | [工程操作](references/project-import.md) |
 | 交付原理图、PCB 正反面与图册 | [清晰设计图交付](references/design-drawings.md) |
 | 由已有 PCB 生成 3D 打印外壳（上下壳/推盖、开孔、螺丝柱、卡扣） | [参数化外壳](references/pcb.md#参数化外壳离线生成-stl) |
+| 用户说“选中的/这几个/这里” | 先 `easyeda selection --project <名>` 读选区取得 id；选区只用于定位，写入仍显式传 id（[Action 边界](references/actions.md)） |
 | 连接、升级或保存异常 | [环境配置](references/environment-setup.md)、[Action 边界](references/actions.md) |
 | 原始文档源码探针 | [源码读取与同源回写](references/document-source.md)；不接受任意新源码替代设计接口 |
 | 复用案例与历史限制 | [样例索引](references/examples/index.md)；旧案例仅适用于其记录的范围 |
